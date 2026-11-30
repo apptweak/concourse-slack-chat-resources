@@ -69,7 +69,9 @@ func main() {
 
 	//Attach file
 	if request.Params.Upload != nil {
-		uploadFile(&response, &request, slack_client, source_dir)
+		if upload_err := uploadFile(&response, &request, slack_client, source_dir); upload_err != nil {
+			fatal("uploading file", upload_err)
+		}
 	}
 
 	// Add emoji reactions to the posted/updated message
@@ -120,7 +122,7 @@ func interpolate_message(message *utils.OutMessage, source_dir string) {
 
 func update(message *utils.OutMessage, request *utils.OutRequest, slack_client *slack.Client) utils.OutResponse {
 
-	fmt.Fprintf(os.Stderr, "About to post an update message: "+request.Params.Ts+"\n")
+	fmt.Fprint(os.Stderr, "About to post an update message: "+request.Params.Ts+"\n")
 	_, timestamp, _, err := slack_client.UpdateMessage(request.Source.ChannelId,
 		request.Params.Ts,
 		slack.MsgOptionText(message.Text, false),
@@ -206,7 +208,11 @@ func send(message *utils.OutMessage, request *utils.OutRequest, slack_client *sl
 	return response
 }
 
-func uploadFile(response *utils.OutResponse, request *utils.OutRequest, slack_client *slack.Client, source_dir string) {
+// uploadFile attaches a file to the posted message's thread. It returns Slack's
+// error instead of printing it: stdout is reserved for the JSON response that
+// Concourse parses, so anything else written there breaks the put step and the
+// real reason never reaches the build log.
+func uploadFile(response *utils.OutResponse, request *utils.OutRequest, slack_client *slack.Client, source_dir string) error {
 	// initialise UploadFileParameters
 	params := slack.UploadFileParameters{
 		Filename:        request.Params.Upload.FileName,
@@ -238,7 +244,7 @@ func uploadFile(response *utils.OutResponse, request *utils.OutRequest, slack_cl
 			fatal("stat upload file", stat_err)
 		}
 		params.FileSize = int(info.Size())
-		fmt.Fprintf(os.Stderr, "About to upload: "+params.File+"\n")
+		fmt.Fprint(os.Stderr, "About to upload: "+params.File+"\n")
 	} else if request.Params.Upload.Content != "" {
 		params.Content = request.Params.Upload.Content
 		params.FileSize = len([]byte(request.Params.Upload.Content))
@@ -247,8 +253,8 @@ func uploadFile(response *utils.OutResponse, request *utils.OutRequest, slack_cl
 		}
 		fmt.Fprintf(os.Stderr, "About to upload specify content as file\n")
 	} else {
-		fmt.Printf("You must either set Upload.Content or provide a local file path in Upload.File to upload it from your filesystem.")
-		return
+		fmt.Fprintf(os.Stderr, "You must either set Upload.Content or provide a local file path in Upload.File to upload it from your filesystem.\n")
+		return nil
 	}
 
 	p, _ := json.MarshalIndent(params, "", "  ")
@@ -256,14 +262,16 @@ func uploadFile(response *utils.OutResponse, request *utils.OutRequest, slack_cl
 
 	file, err := slack_client.UploadFile(params)
 	if err != nil {
-		fmt.Printf("Error: %s\n", err)
-		return
+		// not_in_channel: the bot must be a member of the channel to share a file,
+		// even when chat:write.public lets it post messages there.
+		return fmt.Errorf("to channel %s: %w", params.Channel, err)
 	}
 
 	// UploadFile returns a FileSummary; URLPrivate is not included.
-	fmt.Fprintf(os.Stderr, "Uploaded file: ID="+file.ID+", Name="+file.Title+"\n")
+	fmt.Fprint(os.Stderr, "Uploaded file: ID="+file.ID+", Name="+file.Title+"\n")
 
 	response.Metadata = append(response.Metadata, utils.MetadataField{Name: file.Title, Value: file.ID})
+	return nil
 }
 
 func firstChannelID(channels string) string {
@@ -290,7 +298,7 @@ func addReactions(slack_client *slack.Client, channelId string, timestamp string
 			if strings.Contains(err.Error(), "already_reacted") {
 				continue
 			}
-			fmt.Fprintf(os.Stderr, "Error adding reaction to timestamp "+timestamp+": "+err.Error()+"\n")
+			fmt.Fprint(os.Stderr, "Error adding reaction to timestamp "+timestamp+": "+err.Error()+"\n")
 		}
 	}
 }
@@ -312,11 +320,11 @@ func sanitizeEmojiName(name string) string {
 }
 
 func fatal(doing string, err error) {
-	fmt.Fprintf(os.Stderr, "Error "+doing+": "+err.Error()+"\n")
+	fmt.Fprint(os.Stderr, "Error "+doing+": "+err.Error()+"\n")
 	os.Exit(1)
 }
 
 func fatal1(reason string) {
-	fmt.Fprintf(os.Stderr, reason+"\n")
+	fmt.Fprint(os.Stderr, reason+"\n")
 	os.Exit(1)
 }
